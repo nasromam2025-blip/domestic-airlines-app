@@ -26,11 +26,11 @@
 - **جسر إشعارات محلية:** يربط إشعارات الويب (`window.Notification`) بإشعارات النظام المحلية أثناء عمل التطبيق.
 
 ## التحميل المباشر (Android)
-يمكنك تحميل ملف **`DomesticAirlines-v1.0.0.apk`** مباشرة من هنا:
+يمكنك تحميل أحدث إصدار **`DomesticAirlines-v1.0.1.apk`** (إصلاح شريط تواريخ الرحلات، منتقي التاريخ العربي، وتنبيهات البحث) مباشرة من هنا:
 
-**[تحميل DomesticAirlines-v1.0.0.apk (52 MB)](https://github.com/nasromam2025-blip/domestic-airlines-app/raw/main/releases/DomesticAirlines-v1.0.0.apk)**
+**[تحميل DomesticAirlines-v1.0.1.apk](https://github.com/nasromam2025-blip/domestic-airlines-app/raw/main/releases/DomesticAirlines-v1.0.1.apk)**
 
-أو من قسم [Releases](https://github.com/nasromam2025-blip/domestic-airlines-app/releases/tag/v1.0.0).
+أو من قسم [Releases](https://github.com/nasromam2025-blip/domestic-airlines-app/releases/tag/v1.0.1).
 
 ## البناء من الكود المصدري
 ```bash

@@ -208,9 +208,9 @@ class _TranslationSheetState extends State<TranslationSheet> {
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('تفعيل اتجاه اليمين إلى اليسار (RTL)'),
+                title: const Text('محاذاة النصوص لليمين (RTL آمن)'),
                 subtitle: const Text(
-                  'يصلح خلل dir="ltr" في النسخة العربية للموقع الرسمي',
+                  'يحافظ على شريط تواريخ الرحلات والتقويم بدون إزاحة أو اختفاء',
                   style: TextStyle(fontSize: 12),
                 ),
                 value: _rtlFixEnabled,

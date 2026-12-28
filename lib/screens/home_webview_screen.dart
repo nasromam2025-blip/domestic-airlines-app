@@ -66,6 +66,7 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
   bool _rtlFixEnabled = true;
   bool _isTranslating = false;
   bool _hasTranslationsOnPage = false;
+  bool _isDatePickerOpen = false;
   String _currentUrl = kHomeUrl;
   String? _errorDescription;
   DateTime? _lastBackPressed;
@@ -103,13 +104,21 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
   /// Injects:
   /// 1) Mobile viewport fix (replaces portal's cramped initial-scale=0.8)
   /// 2) Removal of meta[name="google"][content="notranslate"]
-  /// 3) Optional RTL direction fix on /B2C/ar (fixing html dir="ltr")
-  /// 4) Instant offline glossary replacement for broken labels, buttons,
-  ///    placeholders, <option> airports, and Select2 dropdowns
-  /// 5) Live MutationObserver + dynamic online translation badge bridge
+  /// 3) Safe RTL text alignment that NEVER sets dir="rtl" on `<html>`
+  ///    (preserves Owl Carousel flight date strips, arrows, and date inputs!)
+  /// 4) Native Flutter Arabic DatePicker hook for #Depdate, #Destdate, and all
+  ///    input[type="date"] controls (fixes missing/tiny date pickers on Android)
+  /// 5) Inline 0ms Arabic translation for dates, airports, broken /B2C/ar
+  ///    labels, buttons, and Select2 dropdowns
+  /// 6) Guarded MutationObserver (no infinite text-node loops)
   static String _buildTranslationBridgeScript() => '''
 (function () {
-  if (window.__daTranslateReady) return;
+  if (window.__daTranslateReady) {
+    if (typeof window.__daAttachDatePickers === 'function') {
+      window.__daAttachDatePickers();
+    }
+    return;
+  }
   window.__daTranslateReady = true;
 
   const GLOSSARY_RAW = $_glossaryJson;
@@ -119,16 +128,51 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
     GLOSSARY[k.replace(/\\s+/g, ' ').trim().toLowerCase()] = GLOSSARY_RAW[k];
   }
 
+  const DAYS_AR = {
+    sun: 'الأحد', sunday: 'الأحد',
+    mon: 'الاثنين', monday: 'الاثنين',
+    tue: 'الثلاثاء', tuesday: 'الثلاثاء',
+    wed: 'الأربعاء', wednesday: 'الأربعاء',
+    thu: 'الخميس', thursday: 'الخميس',
+    fri: 'الجمعة', friday: 'الجمعة',
+    sat: 'السبت', saturday: 'السبت'
+  };
+  const MONTHS_AR = {
+    jan: 'يناير', january: 'يناير',
+    feb: 'فبراير', february: 'فبراير',
+    mar: 'مارس', march: 'مارس',
+    apr: 'أبريل', april: 'أبريل',
+    may: 'مايو',
+    jun: 'يونيو', june: 'يونيو',
+    jul: 'يوليو', july: 'يوليو',
+    aug: 'أغسطس', august: 'أغسطس',
+    sep: 'سبتمبر', sept: 'سبتمبر', september: 'سبتمبر',
+    oct: 'أكتوبر', october: 'أكتوبر',
+    nov: 'نوفمبر', november: 'نوفمبر',
+    dec: 'ديسمبر', december: 'ديسمبر'
+  };
+
   function norm(s) {
     return (s || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim().toLowerCase();
   }
 
+  function translateInlineDate(raw) {
+    const m = raw.match(/^(Sun(?:day)?|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?),?\\s+(\\d{1,2})\\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\\s+(\\d{4}))?\$/i);
+    if (!m) return null;
+    const day = DAYS_AR[m[1].toLowerCase()];
+    const month = MONTHS_AR[m[3].toLowerCase()];
+    if (!day || !month) return null;
+    return day + ' ' + m[2] + ' ' + month + (m[4] ? ' ' + m[4] : '');
+  }
+
   function lookupGlossary(s) {
-    const n = norm(s);
+    const clean = (s || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+    const n = clean.toLowerCase();
     if (!n) return null;
     if (GLOSSARY[n]) return GLOSSARY[n];
-    // Handle combined airport labels like "Algiers (ALG)" or "Bordj Badji Mokthtar - BMW"
-    const m = s.match(/^([A-Za-zÀ-ÿ'\\s-]+?)\\s*[\\(-]\\s*([A-Z]{3})\\s*\\)?\$/);
+    const arDate = translateInlineDate(clean);
+    if (arDate) return arDate;
+    const m = clean.match(/^([A-Za-zÀ-ÿ'\\s-]+?)\\s*[\\(-]\\s*([A-Z]{3})\\s*\\)?\$/);
     if (m && AIRPORT_CODES[m[2]]) {
       return AIRPORT_CODES[m[2]] + ' (' + m[2] + ')';
     }
@@ -148,13 +192,55 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
     }
   } catch (e) {}
 
-  // Inject clean styles for dynamic translation badges & RTL polish
+  // Inject styles that keep Owl Carousel, flight dates, and date inputs intact!
   const styleId = 'da-ar-tr-style';
   if (!document.getElementById(styleId)) {
     const style = document.createElement('style');
     style.id = styleId;
     style.textContent = `
-      html[data-da-rtl="1"] {
+      /* Always keep Owl Carousel & flight date strips strictly LTR so dates never disappear */
+      .owl-carousel,
+      .owl-stage-outer,
+      .owl-stage,
+      .owl-item,
+      .prevdates-ow,
+      .nextdates-ow,
+      .prevdates-rt,
+      .nextdates-rt,
+      .flightdetails,
+      .flightinfo,
+      .flightcard,
+      .flightarrow,
+      .mkb_s1_fromHolder_dates,
+      .select2-container,
+      .select2-dropdown {
+        direction: ltr !important;
+      }
+      /* Larger, crisp, reliably tappable date inputs on mobile */
+      input[type="date"],
+      #Depdate,
+      #Destdate {
+        min-height: 44px !important;
+        height: 44px !important;
+        font-size: 15px !important;
+        padding: 8px 12px !important;
+        border: 1.5px solid #cfd4dc !important;
+        border-radius: 8px !important;
+        background-color: #ffffff !important;
+        color: #1A2847 !important;
+        box-sizing: border-box !important;
+        width: 100% !important;
+        direction: ltr !important;
+        text-align: center !important;
+        cursor: pointer !important;
+      }
+      .mkb_s1_fromHolder_date {
+        margin-bottom: 10px !important;
+      }
+      /* Safe RTL alignment ONLY on pure text blocks (never on <html>) */
+      html[data-da-rtl="1"] .alert,
+      html[data-da-rtl="1"] .mkb_s1_fromHolder_peoples label,
+      html[data-da-rtl="1"] #Searchbox label {
         direction: rtl;
         text-align: right;
       }
@@ -164,12 +250,8 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
       html[data-da-rtl="1"] input[name*="email" i],
       html[data-da-rtl="1"] input[name*="pnr" i],
       html[data-da-rtl="1"] input[name*="ref" i] {
-        direction: ltr;
-        text-align: left;
-      }
-      html[data-da-rtl="1"] .select2-container,
-      html[data-da-rtl="1"] select {
-        text-align: right;
+        direction: ltr !important;
+        text-align: left !important;
       }
       .da-ar-translation {
         display: block;
@@ -191,103 +273,168 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
     (document.head || document.documentElement).appendChild(style);
   }
 
+  // Native Flutter Arabic Date Picker integration for all date inputs
+  function openNativeDatePicker(input) {
+    if (!input || input.disabled) return;
+    if (!window.DomesticDatePicker || !window.DomesticDatePicker.postMessage) return;
+
+    const id = input.id || input.name || '';
+    if (!id) return;
+
+    let label = 'اختر التاريخ';
+    if (id === 'Depdate') label = 'اختر تاريخ المغادرة';
+    else if (id === 'Destdate') label = 'اختر تاريخ العودة';
+    else {
+      const lbl = document.querySelector('label[for="' + id + '"]');
+      if (lbl && lbl.textContent) label = lbl.textContent.trim();
+    }
+
+    input.blur();
+    window.DomesticDatePicker.postMessage(JSON.stringify({
+      id: id,
+      value: input.value || '',
+      min: input.min || '',
+      max: input.max || '',
+      label: label
+    }));
+  }
+
+  window.__daAttachDatePickers = function () {
+    document.querySelectorAll('input[type="date"], #Depdate, #Destdate').forEach(function (input) {
+      if (input.getAttribute('data-da-dp') === '1') return;
+      input.setAttribute('data-da-dp', '1');
+      input.addEventListener('click', function (e) {
+        if (input.type === 'date' || input.id === 'Depdate' || input.id === 'Destdate') {
+          e.preventDefault();
+          e.stopPropagation();
+          openNativeDatePicker(input);
+        }
+      }, true);
+    });
+  };
+
+  window.__daSetDateValue = function (id, isoDate) {
+    try {
+      const input = document.getElementById(id) || document.querySelector('input[name="' + id + '"]');
+      if (!input || !isoDate) return;
+      input.value = isoDate;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      if (window.jQuery) {
+        window.jQuery(input).trigger('change');
+      }
+    } catch (e) {}
+  };
+
+  window.__daAttachDatePickers();
+
   let nextId = 1;
   let observer = null;
   let debounceTimer = null;
+  let isApplying = false;
   const arabicRe = /[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF]/g;
   const foreignRe = /[A-Za-z\\u00C0-\\u024F\\u0370-\\u03FF]/g;
   const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'PATH', 'CODE', 'PRE', 'TEXTAREA']);
 
   window.__daSetRtl = function (enabled) {
     try {
+      // IMPORTANT: Never set dir="rtl" on <html>; the portal uses LTR Owl Carousel!
+      document.documentElement.setAttribute('dir', 'ltr');
       if (enabled) {
-        document.documentElement.setAttribute('dir', 'rtl');
         document.documentElement.setAttribute('data-da-rtl', '1');
       } else {
-        document.documentElement.setAttribute('dir', 'ltr');
         document.documentElement.removeAttribute('data-da-rtl');
       }
     } catch (e) {}
   };
 
   function applyInstantGlossary() {
+    if (isApplying) return 0;
+    isApplying = true;
     let changed = 0;
 
-    // 1. Translate <select><option> items while preserving option.value!
-    document.querySelectorAll('option').forEach(function (opt) {
-      if (opt.getAttribute('data-da-orig') === null) {
-        const raw = (opt.textContent || '').trim();
-        const code = (opt.value || '').trim().toUpperCase();
-        let ar = lookupGlossary(raw);
-        if (!ar && code.length === 3 && AIRPORT_CODES[code]) {
-          ar = AIRPORT_CODES[code] + ' (' + code + ')';
-        } else if (ar && code.length === 3 && AIRPORT_CODES[code] && ar.indexOf('(' + code + ')') === -1) {
-          ar = ar + ' (' + code + ')';
+    try {
+      // 1. Translate <select><option> items while preserving option.value!
+      document.querySelectorAll('option').forEach(function (opt) {
+        if (opt.getAttribute('data-da-orig') === null) {
+          const raw = (opt.textContent || '').trim();
+          const code = (opt.value || '').trim().toUpperCase();
+          let ar = lookupGlossary(raw);
+          if (!ar && code.length === 3 && AIRPORT_CODES[code]) {
+            ar = AIRPORT_CODES[code] + ' (' + code + ')';
+          } else if (ar && code.length === 3 && AIRPORT_CODES[code] && ar.indexOf('(' + code + ')') === -1) {
+            ar = ar + ' (' + code + ')';
+          }
+          if (ar && ar !== raw) {
+            opt.setAttribute('data-da-orig', raw);
+            opt.textContent = ar;
+            changed++;
+          }
         }
+      });
+
+      // 2. Translate Select2 displayed labels & results
+      document.querySelectorAll('.select2-selection__rendered, .select2-results__option').forEach(function (el) {
+        const raw = (el.textContent || '').replace(/\\u00a0/g, ' ').trim();
+        if (!raw || el.getAttribute('data-da-last') === raw) return;
+        const ar = lookupGlossary(raw);
         if (ar && ar !== raw) {
-          opt.setAttribute('data-da-orig', raw);
-          opt.textContent = ar;
+          if (!el.getAttribute('data-da-orig')) el.setAttribute('data-da-orig', raw);
+          el.textContent = ar;
+          el.setAttribute('data-da-last', ar);
           changed++;
         }
-      }
-    });
+      });
 
-    // 2. Translate Select2 displayed labels & results
-    document.querySelectorAll('.select2-selection__rendered, .select2-results__option').forEach(function (el) {
-      const raw = (el.textContent || '').replace(/\\u00a0/g, ' ').trim();
-      if (!raw || el.getAttribute('data-da-last') === raw) return;
-      const ar = lookupGlossary(raw);
-      if (ar && ar !== raw) {
-        if (!el.getAttribute('data-da-orig')) el.setAttribute('data-da-orig', raw);
-        el.textContent = ar;
-        el.setAttribute('data-da-last', ar);
-        changed++;
-      }
-    });
-
-    // 3. Translate submit/button input values and placeholders
-    document.querySelectorAll('input[type="submit"], input[type="button"], input[placeholder]').forEach(function (el) {
-      const ph = el.getAttribute('placeholder');
-      if (ph && !el.getAttribute('data-da-orig-ph')) {
-        const arPh = lookupGlossary(ph);
-        if (arPh && arPh !== ph) {
-          el.setAttribute('data-da-orig-ph', ph);
-          el.setAttribute('placeholder', arPh);
-          changed++;
+      // 3. Translate submit/button input values and placeholders
+      document.querySelectorAll('input[type="submit"], input[type="button"], input[placeholder]').forEach(function (el) {
+        const ph = el.getAttribute('placeholder');
+        if (ph && !el.getAttribute('data-da-orig-ph')) {
+          const arPh = lookupGlossary(ph);
+          if (arPh && arPh !== ph) {
+            el.setAttribute('data-da-orig-ph', ph);
+            el.setAttribute('placeholder', arPh);
+            changed++;
+          }
         }
-      }
-      if (el.type === 'submit' || el.type === 'button') {
-        const val = el.value;
-        if (val && !el.getAttribute('data-da-orig-val')) {
-          const arVal = lookupGlossary(val);
-          if (arVal && arVal !== val) {
-            el.setAttribute('data-da-orig-val', val);
-            el.value = arVal;
+        if (el.type === 'submit' || el.type === 'button') {
+          const val = el.value;
+          if (val && !el.getAttribute('data-da-orig-val')) {
+            const arVal = lookupGlossary(val);
+            if (arVal && arVal !== val) {
+              el.setAttribute('data-da-orig-val', val);
+              el.value = arVal;
+              changed++;
+            }
+          }
+        }
+      });
+
+      // 4. Translate exact matching text nodes (including inline dates in Owl Carousel!)
+      if (document.body) {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          const parent = node.parentElement;
+          if (!parent || skipTags.has(parent.tagName)) continue;
+          if (parent.closest('[data-da-tr="1"], option, .select2-selection__rendered, .select2-results__option')) continue;
+          const raw = (node.nodeValue || '').replace(/\\u00a0/g, ' ').trim();
+          if (!raw || raw.length > 140) continue;
+          const ar = lookupGlossary(raw);
+          if (ar && ar !== raw) {
+            if (!parent.getAttribute('data-da-text-orig') && parent.childNodes.length === 1) {
+              parent.setAttribute('data-da-text-orig', raw);
+            }
+            node.nodeValue = node.nodeValue.replace(raw, ar);
             changed++;
           }
         }
       }
-    });
 
-    // 4. Translate exact matching text nodes (labels, nav items, buttons, headings, spans)
-    if (document.body) {
-      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode())) {
-        const parent = node.parentElement;
-        if (!parent || skipTags.has(parent.tagName)) continue;
-        if (parent.closest('[data-da-tr="1"], option, .select2-selection__rendered, .select2-results__option')) continue;
-        const raw = (node.nodeValue || '').replace(/\\u00a0/g, ' ').trim();
-        if (!raw || raw.length > 140) continue;
-        const ar = lookupGlossary(raw);
-        if (ar && ar !== raw) {
-          if (!parent.getAttribute('data-da-text-orig') && parent.childNodes.length === 1) {
-            parent.setAttribute('data-da-text-orig', raw);
-          }
-          node.nodeValue = node.nodeValue.replace(raw, ar);
-          changed++;
-        }
-      }
+      window.__daAttachDatePickers();
+    } catch (e) {}
+    finally {
+      isApplying = false;
     }
 
     return changed;
@@ -296,7 +443,10 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
   function needsOnlineTranslation(text) {
     if (!text || text.length < 3 || text.length > 650) return false;
     if (/^https?:\\/\\/\\S+\$/i.test(text)) return false;
-    if (/^[A-Z0-9\\s:.,/\\-+]{1,6}\$/.test(text)) return false;
+    if (/^[A-Z0-9\\s:.,/\\-+]{1,8}\$/.test(text)) return false;
+    // Skip fare tier badges and currency prices
+    if (/^(FLEX|RELAX|PROMO|BUSINESS|ECONOMY|DZD|EUR|DA)\$/i.test(text)) return false;
+    if (/^[\\d,.\\s]+(DA|DZD|EUR)\$/i.test(text)) return false;
     const f = text.match(foreignRe);
     if (!f || f.length < 2) return false;
     const a = text.match(arabicRe);
@@ -333,7 +483,8 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
       const el = nodes[i];
       if (skipTags.has(el.tagName)) continue;
       if (el.getAttribute('data-da-tr') === '1') continue;
-      if (el.closest('button, select, .select2-container, [data-da-tr="1"]')) continue;
+      // Never inject badge elements inside Owl Carousel date strip, flight rows, or date/select controls!
+      if (el.closest('button, select, .select2-container, .owl-carousel, .flightdate, .timeflight, [data-da-tr="1"]')) continue;
       if (el.querySelector('[data-da-tr="1"]')) continue;
       if (!isVisible(el)) continue;
 
@@ -363,6 +514,8 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
   };
 
   window.__daApplyTranslation = function (id, arabicText) {
+    if (isApplying) return;
+    isApplying = true;
     try {
       const el = document.querySelector('[data-da-id="' + id + '"]');
       if (!el || !arabicText) return;
@@ -378,32 +531,41 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
       badge.textContent = arabicText;
       el.appendChild(badge);
     } catch (e) {}
+    finally {
+      isApplying = false;
+    }
   };
 
   window.__daClearTranslations = function () {
-    document.querySelectorAll('[data-da-tr="1"]').forEach(function (n) { n.remove(); });
-    document.querySelectorAll('[data-da-src]').forEach(function (n) { n.removeAttribute('data-da-src'); });
-    document.querySelectorAll('option[data-da-orig]').forEach(function (opt) {
-      opt.textContent = opt.getAttribute('data-da-orig');
-      opt.removeAttribute('data-da-orig');
-    });
-    document.querySelectorAll('[data-da-orig-ph]').forEach(function (el) {
-      el.setAttribute('placeholder', el.getAttribute('data-da-orig-ph'));
-      el.removeAttribute('data-da-orig-ph');
-    });
-    document.querySelectorAll('[data-da-orig-val]').forEach(function (el) {
-      el.value = el.getAttribute('data-da-orig-val');
-      el.removeAttribute('data-da-orig-val');
-    });
-    document.querySelectorAll('[data-da-text-orig]').forEach(function (el) {
-      el.textContent = el.getAttribute('data-da-text-orig');
-      el.removeAttribute('data-da-text-orig');
-    });
-    document.querySelectorAll('.select2-selection__rendered[data-da-orig], .select2-results__option[data-da-orig]').forEach(function (el) {
-      el.textContent = el.getAttribute('data-da-orig');
-      el.removeAttribute('data-da-orig');
-      el.removeAttribute('data-da-last');
-    });
+    isApplying = true;
+    try {
+      document.querySelectorAll('[data-da-tr="1"]').forEach(function (n) { n.remove(); });
+      document.querySelectorAll('[data-da-src]').forEach(function (n) { n.removeAttribute('data-da-src'); });
+      document.querySelectorAll('option[data-da-orig]').forEach(function (opt) {
+        opt.textContent = opt.getAttribute('data-da-orig');
+        opt.removeAttribute('data-da-orig');
+      });
+      document.querySelectorAll('[data-da-orig-ph]').forEach(function (el) {
+        el.setAttribute('placeholder', el.getAttribute('data-da-orig-ph'));
+        el.removeAttribute('data-da-orig-ph');
+      });
+      document.querySelectorAll('[data-da-orig-val]').forEach(function (el) {
+        el.value = el.getAttribute('data-da-orig-val');
+        el.removeAttribute('data-da-orig-val');
+      });
+      document.querySelectorAll('[data-da-text-orig]').forEach(function (el) {
+        el.textContent = el.getAttribute('data-da-text-orig');
+        el.removeAttribute('data-da-text-orig');
+      });
+      document.querySelectorAll('.select2-selection__rendered[data-da-orig], .select2-results__option[data-da-orig]').forEach(function (el) {
+        el.textContent = el.getAttribute('data-da-orig');
+        el.removeAttribute('data-da-orig');
+        el.removeAttribute('data-da-last');
+      });
+    } catch (e) {}
+    finally {
+      isApplying = false;
+    }
   };
 
   window.__daSetAutoTranslate = function (enabled) {
@@ -415,24 +577,26 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
     if (!enabled) return;
 
     observer = new MutationObserver(function (mutations) {
-      let hasNew = false;
+      if (isApplying) return;
+      let hasNewElement = false;
       for (let i = 0; i < mutations.length; i++) {
         const added = mutations[i].addedNodes;
         for (let j = 0; j < added.length; j++) {
           const n = added[j];
-          if (n.nodeType === 1 && n.getAttribute && n.getAttribute('data-da-tr') === '1') {
-            continue;
-          }
-          hasNew = true;
+          // Ignore text nodes (prevents infinite self-trigger loops!)
+          if (!n || n.nodeType !== 1) continue;
+          if (n.getAttribute && n.getAttribute('data-da-tr') === '1') continue;
+          if (n.classList && n.classList.contains('da-ar-translation')) continue;
+          hasNewElement = true;
           break;
         }
-        if (hasNew) break;
+        if (hasNewElement) break;
       }
-      if (!hasNew) return;
+      if (!hasNewElement) return;
       clearTimeout(debounceTimer);
       debounceTimer = setTimeout(function () {
-        window.__daScanAndTranslate(false);
-      }, 380);
+        if (!isApplying) window.__daScanAndTranslate(false);
+      }, 450);
     });
 
     if (document.body) {
@@ -461,6 +625,12 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
         'DomesticTranslate',
         onMessageReceived: _handleJsTranslate,
       )
+      ..addJavaScriptChannel(
+        'DomesticDatePicker',
+        onMessageReceived: _handleJsDatePicker,
+      )
+      ..setOnJavaScriptAlertDialog(_handleJsAlert)
+      ..setOnJavaScriptConfirmDialog(_handleJsConfirm)
       ..setNavigationDelegate(
         NavigationDelegate(
           onProgress: (progress) {
@@ -483,6 +653,16 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
               _progress = 1.0;
             });
             await _injectBridges();
+            // Re-scan once after portal AJAX flight results finish rendering
+            Future<void>.delayed(const Duration(milliseconds: 900), () async {
+              if (!mounted || _hasError) return;
+              try {
+                await _controller.runJavaScript(
+                  'if (window.__daAttachDatePickers) window.__daAttachDatePickers();'
+                  'if ($_autoTranslate && window.__daScanAndTranslate) window.__daScanAndTranslate(false);',
+                );
+              } catch (_) {}
+            });
           },
           onWebResourceError: (error) {
             if (error.isForMainFrame != true || !mounted) return;
@@ -496,7 +676,9 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
             final uri = Uri.tryParse(request.url);
             if (uri == null) return NavigationDecision.navigate;
 
-            if (uri.scheme == 'about' || uri.scheme == 'data' || uri.scheme == 'blob') {
+            if (uri.scheme == 'about' ||
+                uri.scheme == 'data' ||
+                uri.scheme == 'blob') {
               return NavigationDecision.navigate;
             }
 
@@ -504,13 +686,108 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
               return NavigationDecision.navigate;
             }
 
-            // Open unrelated external links, tel:, mailto: outside the app
             await _openExternalUri(uri);
             return NavigationDecision.prevent;
           },
         ),
       )
       ..loadRequest(Uri.parse(kHomeUrl));
+  }
+
+  Future<void> _handleJsAlert(JavaScriptAlertDialogRequest request) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تنبيه'),
+        content: Text(request.message),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            style: FilledButton.styleFrom(backgroundColor: BrandColors.green),
+            child: const Text('حسناً'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<bool> _handleJsConfirm(JavaScriptConfirmDialogRequest request) async {
+    if (!mounted) return false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تأكيد'),
+        content: Text(request.message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: BrandColors.green),
+            child: const Text('موافق'),
+          ),
+        ],
+      ),
+    );
+    return confirmed ?? false;
+  }
+
+  DateTime? _parseIsoDate(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return null;
+    final parsed = DateTime.tryParse(s);
+    if (parsed == null) return null;
+    return DateTime(parsed.year, parsed.month, parsed.day);
+  }
+
+  Future<void> _handleJsDatePicker(JavaScriptMessage message) async {
+    if (!mounted || _isDatePickerOpen) return;
+    try {
+      final decoded = jsonDecode(message.message);
+      if (decoded is! Map<String, dynamic>) return;
+
+      final id = decoded['id']?.toString() ?? '';
+      if (id.isEmpty) return;
+
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      final minDate = _parseIsoDate(decoded['min']?.toString() ?? '') ??
+          DateTime(today.year - 1, today.month, today.day);
+      final maxDate = _parseIsoDate(decoded['max']?.toString() ?? '') ??
+          DateTime(today.year + 2, 12, 31);
+
+      var initial = _parseIsoDate(decoded['value']?.toString() ?? '') ?? today;
+      if (initial.isBefore(minDate)) initial = minDate;
+      if (initial.isAfter(maxDate)) initial = maxDate;
+
+      final label = decoded['label']?.toString() ?? 'اختر التاريخ';
+
+      _isDatePickerOpen = true;
+      final picked = await showDatePicker(
+        context: context,
+        initialDate: initial,
+        firstDate: minDate,
+        lastDate: maxDate,
+        helpText: label,
+        cancelText: 'إلغاء',
+        confirmText: 'تأكيد',
+        fieldLabelText: label,
+      );
+      _isDatePickerOpen = false;
+
+      if (picked == null || !mounted) return;
+
+      final iso =
+          '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+      await _controller.runJavaScript(
+        'if (window.__daSetDateValue) window.__daSetDateValue(${jsonEncode(id)}, ${jsonEncode(iso)});',
+      );
+    } catch (_) {
+      _isDatePickerOpen = false;
+    }
   }
 
   Future<void> _listenConnectivity() async {
@@ -549,6 +826,8 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
       );
       if (_autoTranslate) {
         await _controller.runJavaScript('window.__daScanAndTranslate(false);');
+      } else {
+        await _controller.runJavaScript('window.__daAttachDatePickers();');
       }
     } catch (_) {}
   }
@@ -812,7 +1091,7 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
                           ),
                         ),
                         Text(
-                          'بوابة الحجز الرسمية • fly.domesticairlines.dz',
+                          'بوابة الحجز الرسمية • الإصدار 1.0.1',
                           style: TextStyle(
                             fontSize: 11,
                             color: scheme.onSurfaceVariant,
@@ -941,7 +1220,6 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
           bottom: false,
           child: Column(
             children: [
-              // Thin offline warning banner
               if (_isOffline && !_hasError)
                 Container(
                   width: double.infinity,
@@ -962,7 +1240,6 @@ class _HomeWebViewScreenState extends State<HomeWebViewScreen> {
                   ),
                 ),
 
-              // Main WebView viewport
               Expanded(
                 child: Stack(
                   children: [
